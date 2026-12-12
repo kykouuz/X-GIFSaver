@@ -16,12 +16,24 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "GITHUB_REPO", "\"OWNER/X-GIFsaver\"")
+        buildConfigField("String", "GITHUB_REPO", "\"kykouuz/X-GIFSaver\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+    }
+
+    // Release signing comes from ~/.gradle/gradle.properties (XGIFSAVER_*), never from the repo.
+    val storeFilePath = providers.gradleProperty("XGIFSAVER_STORE_FILE").orNull
+    signingConfigs {
+        if (storeFilePath != null) create("release") {
+            storeFile = file(storeFilePath)
+            storePassword = providers.gradleProperty("XGIFSAVER_STORE_PASSWORD").get()
+            keyAlias = providers.gradleProperty("XGIFSAVER_KEY_ALIAS").get()
+            keyPassword = providers.gradleProperty("XGIFSAVER_KEY_PASSWORD").get()
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
