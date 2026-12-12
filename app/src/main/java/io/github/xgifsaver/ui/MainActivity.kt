@@ -19,6 +19,8 @@ class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
     private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var lastClipTimestamp = -1L
+    /** A shared link wins over whatever is on the clipboard when the window gets focus right after. */
+    private var skipNextClipboard = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,14 +47,21 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) return
         val clipboard = getSystemService(ClipboardManager::class.java)
-        val description = clipboard.primaryClipDescription ?: return
-        if (description.timestamp == lastClipTimestamp || !description.hasMimeType("text/*")) return
+        val description = clipboard.primaryClipDescription
+        if (skipNextClipboard) {
+            skipNextClipboard = false
+            description?.let { lastClipTimestamp = it.timestamp }
+            return
+        }
+        if (description == null || description.timestamp == lastClipTimestamp || !description.hasMimeType("text/*")) return
         lastClipTimestamp = description.timestamp
         val clip = clipboard.primaryClip ?: return
         if (clip.itemCount > 0) vm.onClipboard(clip.getItemAt(0).coerceToText(this)?.toString())
     }
 
     private fun handleShare(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND) intent.getStringExtra(Intent.EXTRA_TEXT)?.let(vm::submit)
+        val text = intent?.takeIf { it.action == Intent.ACTION_SEND }?.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        skipNextClipboard = true
+        vm.submit(text)
     }
 }
