@@ -20,21 +20,7 @@ class GifMaker(private val workDir: File) {
         val out = File(workDir, "$base.gif")
         try {
             download(gif.mp4Url, mp4, checkCancelled) { onProgress(it * 0.1f) }
-            Mp4Frames(mp4).use { frames ->
-                val plan = FramePlan.plan(frames.ptsUs, frames.endUs)
-                val slot = plan.withIndex().associate { (k, f) -> f.sourceIndex to k }
-                GifskiEncoder(out).use { encoder ->
-                    var fed = 0
-                    frames.decode(slot.keys, checkCancelled) { src, w, h, rgba ->
-                        val k = slot.getValue(src)
-                        encoder.addFrame(k, rgba, w, h, FramePlan.encoderPtsSeconds(plan, plan[k]))
-                        fed++
-                        onProgress(0.1f + 0.85f * fed / plan.size)
-                    }
-                    if (fed != plan.size) throw IOException("解码器只输出了 $fed/${plan.size} 帧")
-                    encoder.finish()
-                }
-            }
+            encode(mp4, out, checkCancelled) { onProgress(0.1f + 0.85f * it) }
             onProgress(1f)
             return out
         } catch (e: Throwable) {
@@ -42,6 +28,25 @@ class GifMaker(private val workDir: File) {
             throw e
         } finally {
             mp4.delete()
+        }
+    }
+
+    /** Rebuilds [mp4] as a GIF at [out]. [onProgress] gets 0..1 as frames are encoded. */
+    fun encode(mp4: File, out: File, checkCancelled: () -> Unit = {}, onProgress: (Float) -> Unit = {}) {
+        Mp4Frames(mp4).use { frames ->
+            val plan = FramePlan.plan(frames.ptsUs, frames.endUs)
+            val slot = plan.withIndex().associate { (k, f) -> f.sourceIndex to k }
+            GifskiEncoder(out).use { encoder ->
+                var fed = 0
+                frames.decode(slot.keys, checkCancelled) { src, w, h, rgba ->
+                    val k = slot.getValue(src)
+                    encoder.addFrame(k, rgba, w, h, FramePlan.encoderPtsSeconds(plan, plan[k]))
+                    fed++
+                    onProgress(fed.toFloat() / plan.size)
+                }
+                if (fed != plan.size) throw IOException("解码器只输出了 $fed/${plan.size} 帧")
+                encoder.finish()
+            }
         }
     }
 

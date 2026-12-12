@@ -7,3 +7,7 @@ local.properties
 captures/
 native/gifski-jni/target/
 app/src/main/jniLibs/
+.shot.png
+.inst.*
+# Third-party media used by device tests; fetch with the command in AGENTS.md
+app/src/androidTest/assets/takke.mp4

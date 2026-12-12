@@ -42,7 +42,10 @@ class FxTwitterLookup : PostLookup {
     }
 }
 
-/** Tries [primary]; on failure other than NotFound, and when [fallbackEnabled], tries [fallback]. */
+/**
+ * Tries [primary]; on any failure, and when [fallbackEnabled], tries [fallback]. NotFound also falls
+ * back, because X's embed endpoint hides some public posts (e.g. ones marked sensitive).
+ */
 class FallbackLookup(
     private val primary: PostLookup,
     private val fallback: PostLookup,
@@ -51,7 +54,7 @@ class FallbackLookup(
     override suspend fun lookup(postId: String): PostGifs = try {
         primary.lookup(postId)
     } catch (e: Exception) {
-        if (e is LookupException.NotFound || !fallbackEnabled()) throw e.asLookupError()
+        if (!fallbackEnabled()) throw e.asLookupError()
         try {
             fallback.lookup(postId)
         } catch (f: Exception) {

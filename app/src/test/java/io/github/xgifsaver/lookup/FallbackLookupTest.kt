@@ -23,9 +23,16 @@ class FallbackLookupTest {
         assertEquals(0, fallbackCalls)
     }
 
-    @Test fun `not found is final and never sent to the third party`() = runTest {
-        val e = runCatching { FallbackLookup({ throw LookupException.NotFound() }, fallback) { true }.lookup("1") }.exceptionOrNull()
+    @Test fun `not found on X still tries the fallback`() = runTest {
+        val r = FallbackLookup({ throw LookupException.NotFound() }, fallback) { true }.lookup("1")
+        assertEquals(found, r)
+        assertEquals(1, fallbackCalls)
+    }
+
+    @Test fun `fallback error is reported when both fail`() = runTest {
+        val e = runCatching {
+            FallbackLookup({ throw IOException("down") }, { throw LookupException.NotFound() }) { true }.lookup("1")
+        }.exceptionOrNull()
         assertTrue(e is LookupException.NotFound)
-        assertEquals(0, fallbackCalls)
     }
 }
