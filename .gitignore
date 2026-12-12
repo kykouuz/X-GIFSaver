@@ -11,3 +11,4 @@ app/src/main/jniLibs/
 .inst.*
 # Third-party media used by device tests; fetch with the command in AGENTS.md
 app/src/androidTest/assets/takke.mp4
+app/src/androidTest/assets/kaede.mp4

@@ -4,84 +4,70 @@ import android.graphics.ImageFormat
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
-import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
 
 /** The video track of a Source MP4: its timing, and frame-exact decoding to RGBA. */
-class Mp4Frames(private val file: File) : Closeable {
-    private val extractor = MediaExtractor().apply { setDataSource(file.absolutePath) }
-    private val track: Int
-    private val format: MediaFormat
+class Mp4Frames(file: File) : Closeable {
+    private val track = Mp4Demuxer.parse(file.readBytes())
 
     /** Presentation timestamps of every Source Frame, in display order. */
-    val ptsUs: List<Long>
+    val ptsUs: List<Long> = track.samples.map { it.ptsUs }.sorted()
+        .also { if (it.isEmpty()) throw IOException("MP4 中没有视频帧") }
 
     /** When the last Source Frame stops showing. */
-    val endUs: Long
-
-    init {
-        track = (0 until extractor.trackCount).firstOrNull {
-            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-        } ?: throw IOException("MP4 中没有视频轨")
-        format = extractor.getTrackFormat(track)
-        extractor.selectTrack(track)
-        val times = mutableListOf<Long>()
-        while (true) {
-            val t = extractor.sampleTime
-            if (t < 0) break
-            times += t
-            extractor.advance()
-        }
-        if (times.isEmpty()) throw IOException("MP4 中没有视频帧")
-        ptsUs = times.sorted()
-        val lastGap = if (ptsUs.size > 1) ptsUs.last() - ptsUs[ptsUs.size - 2] else 100_000
-        val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0
-        endUs = if (duration > ptsUs.last()) duration else ptsUs.last() + lastGap
-    }
+    val endUs: Long = maxOf(track.endUs, ptsUs.last() + 1)
 
     /**
      * Decodes the Source Frames whose indices are in [wanted], in display order, calling [onFrame]
-     * with tightly packed RGBA of [width] x [height] (known once the first frame arrives).
+     * with tightly packed RGBA of [width] x [height].
      */
     fun decode(wanted: Set<Int>, checkCancelled: () -> Unit, onFrame: (index: Int, width: Int, height: Int, rgba: ByteArray) -> Unit) {
-        extractor.seekTo(0, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        val format = MediaFormat.createVideoFormat(track.mime, track.width, track.height).apply {
+            track.csd.forEachIndexed { i, bytes -> setByteBuffer("csd-$i", ByteBuffer.wrap(bytes)) }
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, track.samples.maxOf { it.size } * 2 + 1024)
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+        }
         val indexOfPts = ptsUs.withIndex().associate { (i, t) -> t to i }
-        val converter = YuvToRgba.forFormat(format)
-        val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+        val codec = MediaCodec.createDecoderByType(track.mime)
         try {
-            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             codec.configure(format, null, null, 0)
             codec.start()
             val info = MediaCodec.BufferInfo()
+            var next = 0
             var inputDone = false
             var nextExpected = 0
+            var converter: YuvToRgba? = null
             while (true) {
                 checkCancelled()
                 if (!inputDone) {
                     val inIndex = codec.dequeueInputBuffer(10_000)
                     if (inIndex >= 0) {
-                        val size = extractor.readSampleData(codec.getInputBuffer(inIndex)!!, 0)
-                        if (size < 0) {
+                        if (next == track.samples.size) {
                             codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            codec.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
+                            val sample = track.samples[next++]
+                            val bytes = track.annexB(sample)
+                            codec.getInputBuffer(inIndex)!!.put(bytes)
+                            val flags = if (sample.isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                            codec.queueInputBuffer(inIndex, 0, bytes.size, sample.ptsUs, flags)
                         }
                     }
                 }
                 val outIndex = codec.dequeueOutputBuffer(info, 10_000)
+                if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) converter = null
                 if (outIndex < 0) continue
                 if (info.size > 0) {
                     val index = indexOfPts[info.presentationTimeUs] ?: nextExpected
                     nextExpected = index + 1
                     if (index in wanted) {
+                        val conv = converter ?: YuvToRgba.forFormat(codec.outputFormat, track.height).also { converter = it }
                         codec.getOutputImage(outIndex)!!.use { image ->
-                            val rgba = converter.convert(image)
-                            onFrame(index, image.cropRect.width(), image.cropRect.height(), rgba)
+                            onFrame(index, image.cropRect.width(), image.cropRect.height(), conv.convert(image))
                         }
                     }
                 }
@@ -94,15 +80,15 @@ class Mp4Frames(private val file: File) : Closeable {
         }
     }
 
-    override fun close() = extractor.release()
+    override fun close() = Unit
 }
 
 /** YUV 4:2:0 to RGBA, using the color matrix and range declared by the stream. */
 internal class YuvToRgba(private val kr: Double, private val kb: Double, private val fullRange: Boolean) {
     companion object {
-        fun forFormat(format: MediaFormat): YuvToRgba {
+        /** Uses the colour info the decoder reports from the bitstream, else guesses from [height]. */
+        fun forFormat(format: MediaFormat, height: Int): YuvToRgba {
             val standard = format.intOrNull(MediaFormat.KEY_COLOR_STANDARD)
-            val height = format.getInteger(MediaFormat.KEY_HEIGHT)
             val bt709 = when (standard) {
                 MediaFormat.COLOR_STANDARD_BT709 -> true
                 MediaFormat.COLOR_STANDARD_BT601_NTSC, MediaFormat.COLOR_STANDARD_BT601_PAL -> false

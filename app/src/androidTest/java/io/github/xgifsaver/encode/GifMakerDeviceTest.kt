@@ -65,6 +65,17 @@ class GifMakerDeviceTest {
         assertTrue("mean channel difference $mean", mean < 4.0)
     }
 
+    /** FuyuKaede_VRC/2129140475164811307 failed on device with "MP4 中没有视频轨". */
+    @Test fun encodesKaedeSample() {
+        val src = File(context.cacheDir, "kaede.mp4")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("kaede.mp4").use { input ->
+            src.outputStream().use { input.copyTo(it) }
+        }
+        val out = File(context.cacheDir, "kaede.gif")
+        GifMaker(context.cacheDir).encode(src, out)
+        assertTrue(GifInfo.parse(out.readBytes()).delaysCs.isNotEmpty())
+    }
+
     private fun meanAbsDiff(rgba: ByteArray, argb: IntArray): Double {
         var sum = 0L
         for (i in argb.indices) {
