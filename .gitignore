@@ -1,0 +1,9 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+native/gifski-jni/target/
+app/src/main/jniLibs/
